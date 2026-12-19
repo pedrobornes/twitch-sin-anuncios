@@ -1,0 +1,62 @@
+(function (root) {
+    'use strict';
+
+    // Valores que Twitch cambia cuando toca anuncios, tokens o tipos de reproductor.
+    const TSAConfig = {
+        CLIENT_ID: 'kimne78kx3ncx6brgo4mv6wki5h1ko',
+        PLAYBACK_ACCESS_TOKEN_HASH: 'ed230aa1e33e07eebb8928504583da78a5173989fadfb1ac94be06a04f3cdbe9',
+        GQL_URL: 'https://gql.twitch.tv/gql',
+        USHER_HOST: 'usher.ttvnw.net',
+        ADS_HOST: 'edge.ads.twitch.tv',
+
+        AD_SIGNIFIERS: [
+            'stitched-ad',
+            'EXT-X-CUE-OUT',
+            'twitch-stitched',
+            'EXT-X-DATERANGE:CLASS="twitch-maf-ad"',
+            'EXT-X-DATERANGE:CLASS="twitch-trigger"'
+        ],
+        KNOWN_NON_AD_SIGNIFIERS: [
+            'twitch-session',
+            'twitch-stream-source',
+            'twitch-ad-quartile',
+            'twitch-assignment'
+        ],
+        AD_SEGMENT_URL_PATTERNS: ['/adsquared/', '/_404/', '/processing'],
+        STITCHED_AD_CLASS: 'CLASS="twitch-stitched-ad"',
+        STREAM_SOURCE_CLASS: 'CLASS="twitch-stream-source"',
+        LIVE_STREAM_SOURCE: 'STREAM-SOURCE="live"',
+        LIVE_SEGMENT_TITLE: ',live',
+        MIDROLL_MARKERS: ['"MIDROLL"', '"midroll"'],
+
+        // site-PS4 suele saltarse el preroll; autoplay va en 360p y también suele venir limpio.
+        BACKUP_PLAYER_TYPES: ['site', 'popout', 'mobile_web', 'embed'],
+        BACKUP_PREROLL_TYPE: 'site-PS4',
+        BACKUP_LOW_QUALITY_TYPE: 'autoplay',
+        BACKUP_ANDROID_TYPE: 'site-android',
+        BACKUP_PIP_TYPE: 'picture-by-picture',
+        BACKUP_PIP_ANDROID_TYPE: 'picture-by-picture-android',
+        BACKUP_PLATFORM_SUFFIXES: ['ps4', 'ps5', 'android', 'ios', 'web'],
+        AUTOPLAY_PLATFORM: 'android',
+        DEFAULT_PLATFORM: 'web',
+
+        MAIN_END_TRAILING_LIVE: 4,
+        BACKUP_END_TRAILING_LIVE: 2,
+        CLEAN_PLAYLISTS_TO_END_BREAK: 3,
+
+        GQL_TIMEOUT_MS: 8000,
+        BACKUP_SESSION_REFRESH_MS: 60000,
+        COLD_START_MS: 90000,
+        FAILED_BACKUP_COOLDOWN_MS: 5000,
+        SIGNED_OUT_FAILURE_LIMIT: 3,
+        RECOVER_COOLDOWN_MS: 4000,
+        PLAYBACK_MONITOR_MS: 600,
+        FREEZE_TICKS_RELOAD: 5,
+        FREEZE_TICKS_STALL: 10
+    };
+
+    if (typeof module !== 'undefined' && module.exports) {
+        module.exports = TSAConfig;
+    }
+    root.TSAConfig = TSAConfig;
+})(typeof globalThis !== 'undefined' ? globalThis : this);

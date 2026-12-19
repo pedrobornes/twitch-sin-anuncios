@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Twitch Sin Anuncios</title>
+    <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+    <header class="header">
+        <div class="brand">
+            <img src="icons/icon48.png" alt="" width="28" height="28">
+            <div>
+                <h1>Twitch Sin Anuncios</h1>
+                <p class="subtitle">Bloqueo SSAI</p>
+            </div>
+        </div>
+        <span id="status-pill" class="pill pill-active">Activo</span>
+    </header>
+
+    <section class="card">
+        <div class="row">
+            <div>
+                <div class="label">Bloqueo de anuncios</div>
+                <div id="toggle-hint" class="hint">Activado en esta sesión</div>
+            </div>
+            <label class="switch">
+                <input id="enabled-toggle" type="checkbox" checked>
+                <span class="slider"></span>
+            </label>
+        </div>
+    </section>
+
+    <section class="card stats">
+        <div class="stat">
+            <div class="stat-value" id="blocked-count">0</div>
+            <div class="stat-label">Cortes de anuncios bloqueados</div>
+        </div>
+        <div class="stat">
+            <div class="stat-value" id="live-status">Activo</div>
+            <div class="stat-label">Estado en directo</div>
+        </div>
+    </section>
+
+    <button id="reload-player" class="btn" type="button">Recargar reproductor</button>
+    <p id="feedback" class="feedback" hidden></p>
+
+    <script src="popup.js"></script>
+</body>
+</html>
