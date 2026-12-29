@@ -52,7 +52,22 @@
         RECOVER_COOLDOWN_MS: 4000,
         PLAYBACK_MONITOR_MS: 600,
         FREEZE_TICKS_RELOAD: 5,
-        FREEZE_TICKS_STALL: 10
+        FREEZE_TICKS_STALL: 10,
+
+        // Si el directo se para, se espera un poco y se intenta recuperar.
+        STALL_MS: 6500,
+        WAITING_MS: 7000,
+        ERROR_GRACE_MS: 1500,
+        OFFLINE_GRACE_MS: 4000,
+        WATCHDOG_TICK_MS: 1000,
+        PAGE_SETTLE_MS: 8000,
+        SOFT_RECOVER_WAIT_MS: 6000,
+        PLAYER_RELOAD_WAIT_MS: 7000,
+        AD_SWAP_GRACE_MS: 8000,
+        HARD_RELOAD_WINDOW_MS: 300000,
+        HARD_RELOAD_MAX: 3,
+        LIVE_CHECK_CACHE_MS: 15000,
+        PLAYBACK_PREFS_TTL_MS: 120000
     };
 
     if (typeof module !== 'undefined' && module.exports) {

@@ -3,13 +3,17 @@
 
     const defaults = {
         enabled: true,
-        stats: { blockedBreaks: 0, lastStatus: 'active', blockingAd: false }
+        autoReload: true,
+        stats: { blockedBreaks: 0, lastStatus: 'active', blockingAd: false, recoveries: 0 }
     };
 
     const toggle = document.getElementById('enabled-toggle');
+    const autoToggle = document.getElementById('autoreload-toggle');
     const hint = document.getElementById('toggle-hint');
+    const autoHint = document.getElementById('autoreload-hint');
     const pill = document.getElementById('status-pill');
     const blockedCount = document.getElementById('blocked-count');
+    const recoverCount = document.getElementById('recover-count');
     const liveStatus = document.getElementById('live-status');
     const reloadBtn = document.getElementById('reload-player');
     const feedback = document.getElementById('feedback');
@@ -24,11 +28,16 @@
         return 'Activo';
     }
 
-    function render(enabled, stats) {
+    function render(enabled, autoReload, stats) {
         const label = statusLabel(enabled, stats);
         toggle.checked = !!enabled;
+        autoToggle.checked = autoReload !== false;
         hint.textContent = enabled ? 'Activado: los anuncios SSAI se bloquean' : 'Pausado: Twitch muestra los anuncios';
+        autoHint.textContent = autoReload !== false
+            ? 'Si el directo se queda pillado, se recarga solo'
+            : 'Pausado: si se para, hay que recargar a mano';
         blockedCount.textContent = String((stats && stats.blockedBreaks) || 0);
+        recoverCount.textContent = String((stats && stats.recoveries) || 0);
         liveStatus.textContent = label;
         pill.textContent = label;
         pill.className = 'pill ' + (label === 'Pausado' ? 'pill-paused' : label === 'Bloqueando anuncio' ? 'pill-blocking' : 'pill-active');
@@ -41,7 +50,7 @@
 
     function refresh() {
         chrome.storage.local.get(defaults, function (data) {
-            render(data.enabled !== false, data.stats || defaults.stats);
+            render(data.enabled !== false, data.autoReload !== false, data.stats || defaults.stats);
         });
         chrome.tabs.query({ active: true, currentWindow: true }, function (tabs) {
             const tab = tabs && tabs[0];
@@ -52,7 +61,7 @@
                 if (chrome.runtime.lastError || !response) {
                     return;
                 }
-                render(response.enabled !== false, response.stats || defaults.stats);
+                render(response.enabled !== false, response.autoReload !== false, response.stats || defaults.stats);
             });
         });
     }
@@ -64,6 +73,21 @@
                 const tab = tabs && tabs[0];
                 if (tab && tab.id) {
                     chrome.tabs.sendMessage(tab.id, { type: 'tsa-set-enabled', enabled: enabled }, function () {
+                        void chrome.runtime.lastError;
+                    });
+                }
+            });
+            refresh();
+        });
+    });
+
+    autoToggle.addEventListener('change', function () {
+        const autoReload = autoToggle.checked;
+        chrome.storage.local.set({ autoReload: autoReload }, function () {
+            chrome.tabs.query({ active: true, currentWindow: true }, function (tabs) {
+                const tab = tabs && tabs[0];
+                if (tab && tab.id) {
+                    chrome.tabs.sendMessage(tab.id, { type: 'tsa-set-auto-reload', autoReload: autoReload }, function () {
                         void chrome.runtime.lastError;
                     });
                 }
