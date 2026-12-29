@@ -5,7 +5,8 @@
     "author": "Pedro Bornes",
     "description": "Bloquea los anuncios SSAI de Twitch cambiando a copias de emisión sin publicidad.",
     "permissions": [
-        "storage"
+        "storage",
+        "alarms"
     ],
     "background": {
         "service_worker": "background.js"

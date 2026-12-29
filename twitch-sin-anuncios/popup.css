@@ -182,6 +182,12 @@ h1 {
     background: var(--purple-2);
 }
 
+.recover-line {
+    margin-top: 10px;
+    color: var(--muted);
+    font-size: 11px;
+}
+
 .feedback {
     margin: 8px 0 0;
     color: var(--muted);
