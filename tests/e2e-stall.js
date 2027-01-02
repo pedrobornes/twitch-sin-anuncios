@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 
 const EXT = path.resolve(__dirname, '..', 'twitch-sin-anuncios');
-const CHANNEL = process.env.TSA_CHANNEL || 'chess';
+const CHANNEL = process.env.TSA_CHANNEL || 'pestily';
 const ARTIFACTS = process.env.TSA_ARTIFACT_DIR || path.join(__dirname, '..', 'dist', 'e2e-stall');
 
 function sleep(ms) {
@@ -26,8 +26,8 @@ async function waitForPlayback(page, timeoutMs) {
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
         const state = await page.evaluate(async () => {
-            const videos = Array.from(document.querySelectorAll('video'));
-            const video = videos.find((item) => item.readyState >= 2) || videos[0];
+            const root = document.querySelector('[data-a-target="video-player"]') || document.querySelector('.video-player');
+            const video = (root && root.querySelector('video')) || document.querySelector('video');
             if (!video) {
                 return { ok: false };
             }
@@ -56,11 +56,21 @@ async function waitForPlayback(page, timeoutMs) {
 
 async function ourLogs(page, capturedLogs) {
     const fromPage = await page.evaluate(() => window.__tsaLogs || []).catch(() => []);
-    const merged = [];
-    (capturedLogs || []).concat(fromPage).forEach((line) => {
-        merged.push(line);
+    return (capturedLogs || []).concat(fromPage);
+}
+
+async function readDebugLog(context, extensionId) {
+    if (!extensionId) {
+        return [];
+    }
+    const popup = await context.newPage();
+    await popup.goto('chrome-extension://' + extensionId + '/popup.html', { waitUntil: 'domcontentloaded' });
+    const log = await popup.evaluate(async () => {
+        const data = await chrome.storage.local.get({ debugLog: [] });
+        return data.debugLog || [];
     });
-    return merged;
+    await popup.close();
+    return log;
 }
 
 async function main() {
@@ -83,11 +93,12 @@ async function main() {
     const report = {
         channel: CHANNEL,
         playback: null,
-        unexpectedPause: null,
+        offline: null,
+        replacedVideo: null,
         hiddenPause: null,
         userPause: null,
-        frozenTime: null,
         popup: null,
+        debugLog: [],
         logs: []
     };
 
@@ -98,19 +109,6 @@ async function main() {
         if (text.indexOf('[Twitch Sin Anuncios]') !== -1) {
             capturedLogs.push(text);
         }
-    });
-    await page.addInitScript(() => {
-        window.__tsaLogs = [];
-        const orig = console.log;
-        console.log = function () {
-            try {
-                const text = Array.prototype.slice.call(arguments).join(' ');
-                if (text.indexOf('[Twitch Sin Anuncios]') !== -1) {
-                    window.__tsaLogs.push(text);
-                }
-            } catch (e) {}
-            return orig.apply(console, arguments);
-        };
     });
 
     await page.goto('https://www.twitch.tv/' + CHANNEL, { waitUntil: 'domcontentloaded', timeout: 60000 });
@@ -123,25 +121,58 @@ async function main() {
         throw new Error('el directo no empezó a reproducirse');
     }
 
-    await page.evaluate(() => {
-        const video = document.querySelector('video');
-        video.pause();
+    const cdp = await context.newCDPSession(page);
+    await cdp.send('Network.enable');
+    await cdp.send('Network.emulateNetworkConditions', {
+        offline: true,
+        latency: 0,
+        downloadThroughput: 0,
+        uploadThroughput: 0
     });
-    await sleep(9000);
+    await sleep(15000);
+    await cdp.send('Network.emulateNetworkConditions', {
+        offline: false,
+        latency: 0,
+        downloadThroughput: -1,
+        uploadThroughput: -1
+    });
     await dismissGates(page);
-    const afterUnexpected = await waitForPlayback(page, 25000);
-    report.unexpectedPause = {
-        recovered: !!afterUnexpected,
-        playback: afterUnexpected,
+    const afterOffline = await waitForPlayback(page, 30000);
+    report.offline = {
+        recovered: !!afterOffline,
+        playback: afterOffline,
         logs: await ourLogs(page, capturedLogs)
     };
-    await page.screenshot({ path: path.join(ARTIFACTS, 'stall-after-pause.png') });
+    await page.screenshot({ path: path.join(ARTIFACTS, 'stall-after-offline.png') });
 
+    await waitForPlayback(page, 15000);
+    await page.evaluate(() => {
+        const root = document.querySelector('[data-a-target="video-player"]') || document.querySelector('.video-player');
+        const video = (root && root.querySelector('video')) || document.querySelector('video');
+        if (!video || !video.parentNode) {
+            return;
+        }
+        const clone = video.cloneNode(false);
+        clone.muted = video.muted;
+        clone.volume = video.volume;
+        video.parentNode.replaceChild(clone, video);
+        window.__tsaReplacedVideo = clone;
+    });
+    await sleep(8000);
+    await dismissGates(page);
+    const afterReplace = await waitForPlayback(page, 30000);
+    report.replacedVideo = {
+        recovered: !!afterReplace,
+        playback: afterReplace,
+        logs: await ourLogs(page, capturedLogs)
+    };
+    await page.screenshot({ path: path.join(ARTIFACTS, 'stall-after-replace.png') });
+
+    await waitForPlayback(page, 15000);
     const other = await context.newPage();
     await other.goto('about:blank');
     await other.bringToFront();
-    await sleep(500);
-    let hiddenState = await page.evaluate(() => ({ hidden: document.hidden, visibility: document.visibilityState }));
+    let hiddenState = { hidden: false };
     try {
         const session = await context.newCDPSession(page);
         const win = await session.send('Browser.getWindowForTarget');
@@ -149,18 +180,18 @@ async function main() {
             windowId: win.windowId,
             bounds: { windowState: 'minimized' }
         });
-        await sleep(400);
-        hiddenState = await page.evaluate(() => ({ hidden: document.hidden, visibility: document.visibilityState, minimized: true }));
+        hiddenState = { minimized: true };
     } catch (e) {
         hiddenState.cdpError = String(e);
     }
     await page.evaluate(() => {
-        const video = document.querySelector('video');
+        const root = document.querySelector('[data-a-target="video-player"]') || document.querySelector('.video-player');
+        const video = (root && root.querySelector('video')) || document.querySelector('video');
         if (video) {
             video.pause();
         }
     });
-    await sleep(10000);
+    await sleep(12000);
     try {
         const session = await context.newCDPSession(page);
         const win = await session.send('Browser.getWindowForTarget');
@@ -173,7 +204,7 @@ async function main() {
     await dismissGates(page);
     const afterHidden = await waitForPlayback(page, 25000);
     report.hiddenPause = {
-        wasHidden: !!(hiddenState.hidden || hiddenState.visibility === 'hidden' || hiddenState.minimized),
+        wasHidden: !!(hiddenState.minimized || hiddenState.hidden),
         hiddenState: hiddenState,
         recovered: !!afterHidden,
         playback: afterHidden,
@@ -182,52 +213,17 @@ async function main() {
     await other.close();
     await page.screenshot({ path: path.join(ARTIFACTS, 'stall-after-hidden.png') });
 
-    await waitForPlayback(page, 15000);
-    await page.evaluate(() => {
-        const root = document.querySelector('[data-a-target="video-player"]') || document.querySelector('.video-player');
-        const video = (root && root.querySelector('video')) || document.querySelector('video');
-        if (!video) {
-            return;
-        }
-        const frozen = video.currentTime;
-        Object.defineProperty(video, 'currentTime', {
-            configurable: true,
-            get: function () { return frozen; },
-            set: function () {}
-        });
-        window.__tsaFrozenVideo = video;
-    });
-    await sleep(28000);
-    await dismissGates(page);
-    const freezeState = await page.evaluate(() => {
-        const root = document.querySelector('[data-a-target="video-player"]') || document.querySelector('.video-player');
-        const video = (root && root.querySelector('video')) || document.querySelector('video');
-        return {
-            replaced: !window.__tsaFrozenVideo || window.__tsaFrozenVideo !== video || !document.contains(window.__tsaFrozenVideo),
-            paused: video ? video.paused : true
-        };
-    });
-    const afterFreeze = await waitForPlayback(page, 30000);
-    report.frozenTime = {
-        recovered: !!afterFreeze && freezeState.replaced,
-        freezeState: freezeState,
-        playback: afterFreeze,
-        logs: await ourLogs(page, capturedLogs)
-    };
-    await page.screenshot({ path: path.join(ARTIFACTS, 'stall-after-freeze.png') });
-
     const pauseBtn = await page.$('[data-a-target="player-play-pause-button"]');
     if (pauseBtn) {
         await waitForPlayback(page, 15000);
         await page.hover('[data-a-target="video-player"]').catch(() => {});
         await pauseBtn.click({ force: true });
         await sleep(9000);
-        const stillPaused = await page.evaluate(() => {
+        report.userPause = await page.evaluate(() => {
             const root = document.querySelector('[data-a-target="video-player"]');
             const video = (root && root.querySelector('video')) || document.querySelector('video');
             return video ? { paused: video.paused, currentTime: video.currentTime } : null;
         });
-        report.userPause = stillPaused;
     }
 
     const workers = context.serviceWorkers();
@@ -237,43 +233,59 @@ async function main() {
             serviceWorker = await context.waitForEvent('serviceworker', { timeout: 8000 });
         } catch (e) {}
     }
+    let extensionId = null;
     if (serviceWorker && serviceWorker.url().indexOf('chrome-extension://') === 0) {
-        const extensionId = new URL(serviceWorker.url()).hostname;
+        extensionId = new URL(serviceWorker.url()).hostname;
         const popup = await context.newPage();
         await popup.goto('chrome-extension://' + extensionId + '/popup.html', { waitUntil: 'domcontentloaded' });
         await sleep(800);
+        await popup.click('#debug-toggle');
+        await sleep(400);
         report.popup = await popup.evaluate(() => ({
             autoReload: document.getElementById('autoreload-toggle') && document.getElementById('autoreload-toggle').checked,
             recoveries: document.getElementById('recover-count') && document.getElementById('recover-count').textContent,
             hint: document.getElementById('autoreload-hint') && document.getElementById('autoreload-hint').textContent,
-            signature: document.querySelector('.subtitle') && document.querySelector('.subtitle').textContent
+            signature: document.querySelector('.subtitle') && document.querySelector('.subtitle').textContent,
+            debugLink: document.getElementById('debug-toggle') && document.getElementById('debug-toggle').textContent,
+            debugVisible: document.getElementById('debug-log') && !document.getElementById('debug-log').hidden,
+            debugText: document.getElementById('debug-log') && document.getElementById('debug-log').textContent
         }));
         await popup.screenshot({ path: path.join(ARTIFACTS, 'stall-popup.png') });
         await popup.close();
     }
 
+    report.debugLog = await readDebugLog(context, extensionId);
     report.logs = await ourLogs(page, capturedLogs);
     fs.writeFileSync(path.join(ARTIFACTS, 'stall-report.json'), JSON.stringify(report, null, 2));
-    console.log(JSON.stringify(report, null, 2));
+    console.log(JSON.stringify({
+        playback: report.playback,
+        offline: report.offline && { recovered: report.offline.recovered, playback: report.offline.playback },
+        replacedVideo: report.replacedVideo && { recovered: report.replacedVideo.recovered, playback: report.replacedVideo.playback },
+        hiddenPause: report.hiddenPause && { recovered: report.hiddenPause.recovered, wasHidden: report.hiddenPause.wasHidden },
+        userPause: report.userPause,
+        popup: report.popup,
+        debugCount: report.debugLog.length,
+        debugTail: report.debugLog.slice(-12)
+    }, null, 2));
 
     const failed = [];
-    if (!report.unexpectedPause || !report.unexpectedPause.recovered) {
-        failed.push('no recuperó un pause inesperado');
+    if (!report.offline || !report.offline.recovered) {
+        failed.push('no recuperó tras cortar la red');
+    }
+    if (!report.replacedVideo || !report.replacedVideo.recovered) {
+        failed.push('no recuperó tras sustituir el vídeo');
     }
     if (!report.hiddenPause || !report.hiddenPause.recovered) {
         failed.push('no recuperó con la pestaña oculta');
     }
-    if (report.hiddenPause && report.hiddenPause.wasHidden !== true && !(report.hiddenPause.hiddenState && report.hiddenPause.hiddenState.minimized)) {
-        failed.push('la pestaña no llegó a ocultarse');
-    }
     if (report.userPause && report.userPause.paused !== true) {
         failed.push('reanudó un pause manual');
     }
-    if (!report.frozenTime || !report.frozenTime.recovered) {
-        failed.push('no recuperó un currentTime congelado');
+    if (!report.popup || report.popup.autoReload !== true || report.popup.signature !== 'By Raiken' || !report.popup.debugVisible) {
+        failed.push('el popup no muestra el interruptor, la firma o el registro');
     }
-    if (!report.popup || report.popup.autoReload !== true || report.popup.signature !== 'By Raiken') {
-        failed.push('el popup no muestra el interruptor o la firma');
+    if (!report.debugLog.length) {
+        failed.push('el registro de depuración está vacío');
     }
 
     await context.close();

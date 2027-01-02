@@ -48,6 +48,7 @@
         }
     } catch (e) {}
     let blockingAd = false;
+    let adSwapAt = 0;
     let lastStatus = enabled ? 'active' : 'paused';
 
     const NativeWorker = window.Worker;
@@ -76,6 +77,25 @@
         const args = Array.prototype.slice.call(arguments);
         args.unshift(LOG);
         console.log.apply(console, args);
+    }
+
+    function debugEvent(kind, extra) {
+        const entry = Object.assign({
+            t: Date.now(),
+            kind: kind,
+            channel: currentChannelSafe()
+        }, extra || {});
+        try {
+            window.postMessage({ source: SOURCE_MAIN, type: 'debug', entry: entry }, '*');
+        } catch (e) {}
+    }
+
+    function currentChannelSafe() {
+        try {
+            return currentChannel();
+        } catch (e) {
+            return null;
+        }
     }
 
     function reportStatus(extra) {
@@ -802,7 +822,15 @@
                 handleWorkerFetch(worker, data.value);
             } else if (data.key === 'TSA_AdState') {
                 const value = data.value || {};
+                const wasBlocking = blockingAd;
                 blockingAd = !!value.blocking;
+                if (blockingAd && !wasBlocking) {
+                    adSwapAt = Date.now();
+                    debugEvent('ad-swap', { action: 'start' });
+                }
+                if (!blockingAd) {
+                    adSwapAt = 0;
+                }
                 reportStatus({ stalled: !!value.stalled });
                 if (value.stalled) {
                     recoverPlayer('backup-stall');
@@ -977,10 +1005,11 @@
     let lastRecoverAt = 0;
     function recoverPlayer(kind) {
         const now = Date.now();
-        if (now - lastRecoverAt < C.RECOVER_COOLDOWN_MS && kind !== 'manual') {
+        if (now - lastRecoverAt < C.RECOVER_COOLDOWN_MS && kind !== 'manual' && kind !== 'stall-soft' && kind !== 'stall-player') {
             return;
         }
         lastRecoverAt = now;
+        debugEvent('recover-player', { action: kind });
         const found = getPlayer();
         const video = findVideo();
         const prefs = readVideoPrefs(video);
@@ -1099,13 +1128,21 @@
 
     function findVideo() {
         const root = playerRoot();
-        if (root) {
-            const nested = root.querySelector('video');
-            if (nested) {
-                return nested;
+        const list = root ? root.querySelectorAll('video') : document.querySelectorAll('video');
+        let best = null;
+        for (let i = 0; i < list.length; i++) {
+            const video = list[i];
+            if (!best) {
+                best = video;
+                continue;
+            }
+            if (!video.paused && video.readyState >= 2 && (best.paused || best.readyState < 2)) {
+                best = video;
+            } else if ((video.videoWidth || 0) > (best.videoWidth || 0)) {
+                best = video;
             }
         }
-        return document.querySelector('video');
+        return best || document.querySelector('video');
     }
 
     function playerText() {
@@ -1115,7 +1152,7 @@
 
     function hasPlayerError() {
         const text = playerText();
-        if (/error\s*#?\s*(2000|3000|4000)|#2000|#3000|#4000/i.test(text)) {
+        if (/error\s*#?\s*(1000|2000|3000|4000)|#1000|#2000|#3000|#4000/i.test(text)) {
             return true;
         }
         if (/network error|error de red|media error|playback error|error de reproducción/i.test(text)) {
@@ -1127,23 +1164,65 @@
 
     function hasOfflineScreen() {
         const video = findVideo();
-        if (video && !video.paused && video.readyState >= 2 && Date.now() - lastAdvanceAt < C.STALL_MS) {
+        if (video && sampleHasProgress(video)) {
             return false;
         }
         const main = document.querySelector('.channel-root') || document.querySelector('main') || playerRoot();
         const text = main && main.innerText ? main.innerText.slice(0, 1800) : playerText();
-        return /is offline|está desconectado|está offline|channel is offline|no está en directo/i.test(text);
+        return /is offline|está desconectado|está offline|channel is offline|no está en directo|stream ended|transmisión finalizada/i.test(text);
+    }
+
+    function sampleVideo(video) {
+        if (!video) {
+            return null;
+        }
+        let frames = 0;
+        try {
+            if (typeof video.getVideoPlaybackQuality === 'function') {
+                frames = video.getVideoPlaybackQuality().totalVideoFrames || 0;
+            }
+        } catch (e) {}
+        let bufferedEnd = 0;
+        try {
+            if (video.buffered && video.buffered.length) {
+                bufferedEnd = video.buffered.end(video.buffered.length - 1);
+            }
+        } catch (e) {}
+        return {
+            t: video.currentTime || 0,
+            frames: frames,
+            bufferedEnd: bufferedEnd,
+            readyState: video.readyState,
+            paused: !!video.paused,
+            ended: !!video.ended
+        };
+    }
+
+    function sampleHasProgress(video) {
+        const sample = sampleVideo(video);
+        if (!sample || sample.paused || sample.ended) {
+            return false;
+        }
+        if (!lastSample) {
+            return sample.readyState >= 2;
+        }
+        return sample.t > lastSample.t + 0.05 || sample.frames > lastSample.frames + 1;
     }
 
     let liveCache = { login: '', live: null, at: 0 };
     function channelIsLive(login) {
         if (!login) {
-            return Promise.resolve(false);
+            return Promise.resolve(true);
         }
         if (liveCache.login === login && Date.now() - liveCache.at < C.LIVE_CHECK_CACHE_MS && liveCache.live !== null) {
             return Promise.resolve(liveCache.live);
         }
-        return nativeFetch(C.GQL_URL, {
+        const timeout = new Promise(function (resolve) {
+            setTimeout(function () {
+                resolve(true);
+            }, C.GQL_TIMEOUT_MS);
+        });
+        const request = nativeFetch(C.GQL_URL, {
             method: 'POST',
             headers: {
                 'Client-ID': C.CLIENT_ID,
@@ -1155,12 +1234,16 @@
         }).then(function (res) {
             return res.json();
         }).then(function (json) {
-            const live = !!(json && json.data && json.data.user && json.data.user.stream);
+            if (!json || !json.data || !json.data.user) {
+                return true;
+            }
+            const live = !!json.data.user.stream;
             liveCache = { login: login, live: live, at: Date.now() };
             return live;
         }).catch(function () {
-            return !!(lastAdvanceAt && Date.now() - lastAdvanceAt < 60000);
+            return true;
         });
+        return Promise.race([request, timeout]);
     }
 
     function savePlaybackPrefs() {
@@ -1234,6 +1317,7 @@
     function hardReloadPage() {
         if (!canHardReload()) {
             log('tope de recargas alcanzado; se espera antes de volver a recargar');
+            debugEvent('guard', { guard: 'hard-reload-cap', action: 'wait' });
             recoverStep = 2;
             recoverStartedAt = Date.now();
             return;
@@ -1243,6 +1327,7 @@
         recoveries += 1;
         reportStatus();
         log('recarga completa de la pestaña');
+        debugEvent('action', { action: 'tab-reload', reason: lastStallReason });
         try {
             window.postMessage({ source: SOURCE_MAIN, type: 'reload-tab' }, '*');
         } catch (e) {}
@@ -1255,7 +1340,10 @@
     let lastFreezeTime = 0;
     let frozenTicks = 0;
     let lastAdvanceAt = Date.now();
+    let lastSample = null;
+    let stallSince = 0;
     let waitingSince = 0;
+    let lowReadySince = 0;
     let errorSince = 0;
     let offlineSince = 0;
     let userPaused = false;
@@ -1266,34 +1354,46 @@
     let recoverBusy = false;
     let boundVideo = null;
     let lastHref = location.href;
+    let lastStallReason = '';
+    let lastGuardLogAt = 0;
 
     function resetWatchdog() {
         recoverStep = 0;
         recoverStartedAt = 0;
         recoverBusy = false;
         waitingSince = 0;
+        lowReadySince = 0;
         errorSince = 0;
         offlineSince = 0;
         frozenTicks = 0;
+        stallSince = 0;
+        lastStallReason = '';
     }
 
-    function markAdvance(video) {
-        if (!video) {
-            return;
+    function noteProgress(sample) {
+        lastSample = sample;
+        lastVideoTime = sample ? sample.t : lastVideoTime;
+        lastAdvanceAt = Date.now();
+        waitingSince = 0;
+        lowReadySince = 0;
+        stallSince = 0;
+        if (recoverStep) {
+            recoveries += 1;
+            reportStatus();
+            log('el directo volvió a avanzar');
+            debugEvent('resume', { action: 'progress', reason: lastStallReason });
+            resetWatchdog();
         }
-        if (Math.abs(video.currentTime - lastVideoTime) >= 0.05) {
-            lastVideoTime = video.currentTime;
-            if (!video.paused && !video.ended) {
-                lastAdvanceAt = Date.now();
-                waitingSince = 0;
-                if (recoverStep) {
-                    recoveries += 1;
-                    reportStatus();
-                    log('el directo volvió a avanzar');
-                    resetWatchdog();
-                }
-            }
+    }
+
+    function sampleProgressed(sample) {
+        if (!sample || !lastSample) {
+            return false;
         }
+        if (sample.paused || sample.ended) {
+            return false;
+        }
+        return sample.t > lastSample.t + 0.05 || sample.frames > lastSample.frames + 1;
     }
 
     function onVideoPause() {
@@ -1326,7 +1426,11 @@
     }
 
     function bindVideo(video) {
-        if (!video || boundVideo === video) {
+        if (!video) {
+            boundVideo = null;
+            return;
+        }
+        if (boundVideo === video) {
             return;
         }
         if (boundVideo) {
@@ -1339,7 +1443,10 @@
             boundVideo.removeEventListener('error', onVideoError);
         }
         boundVideo = video;
+        lastSample = sampleVideo(video);
         lastVideoTime = video.currentTime || 0;
+        lastAdvanceAt = Date.now();
+        stallSince = 0;
         video.addEventListener('timeupdate', onBoundTimeUpdate);
         video.addEventListener('waiting', onVideoWaiting);
         video.addEventListener('stalled', onVideoWaiting);
@@ -1347,11 +1454,11 @@
         video.addEventListener('play', onVideoPlay);
         video.addEventListener('pause', onVideoPause);
         video.addEventListener('error', onVideoError);
+        debugEvent('video', { action: 'rebind' });
         restoreSavedPlayback();
     }
 
     function onBoundTimeUpdate() {
-        markAdvance(boundVideo);
         checkPlayback('timeupdate');
     }
 
@@ -1373,6 +1480,7 @@
             const video = findVideo();
             userPaused = !!(video && video.paused);
             if (userPaused) {
+                debugEvent('guard', { guard: 'user-paused' });
                 resetWatchdog();
             }
         }, 0);
@@ -1390,6 +1498,7 @@
             const video = findVideo();
             userPaused = !!(video && video.paused);
             if (userPaused) {
+                debugEvent('guard', { guard: 'user-paused' });
                 resetWatchdog();
             }
         }, 0);
@@ -1411,7 +1520,7 @@
         return true;
     }
 
-    function stallReason(video) {
+    function stallReason(video, sample) {
         const now = Date.now();
         if (hasPlayerError()) {
             if (!errorSince) {
@@ -1433,74 +1542,84 @@
         } else {
             offlineSince = 0;
         }
-        if (!video) {
+        if (!video || !sample) {
+            if (hadPlayed && now - lastAdvanceAt >= C.STALL_MS) {
+                return 'missing-video';
+            }
             return null;
+        }
+        if (sample.readyState <= 2 && !sample.paused) {
+            if (!lowReadySince) {
+                lowReadySince = now;
+            }
+            if (now - lowReadySince >= C.WAITING_MS) {
+                return 'readyState';
+            }
+        } else {
+            lowReadySince = 0;
         }
         if (waitingSince && now - waitingSince >= C.WAITING_MS) {
             return 'waiting';
         }
-        if (video.paused && hadPlayed && !userPaused && now - lastAdvanceAt >= C.STALL_MS) {
+        if (sample.paused && hadPlayed && !userPaused && now - lastAdvanceAt >= C.STALL_MS) {
             return 'paused';
         }
-        if (!video.paused && now - lastAdvanceAt >= C.STALL_MS) {
+        if (!sample.paused && now - lastAdvanceAt >= C.STALL_MS) {
             return 'stall';
         }
         return null;
     }
 
     function adSwapInProgress() {
-        if (blockingAd && Date.now() - lastRecoverAt < C.AD_SWAP_GRACE_MS) {
-            return true;
+        if (!adSwapAt) {
+            return false;
         }
-        return Date.now() - lastRecoverAt < C.RECOVER_COOLDOWN_MS;
+        return Date.now() - adSwapAt < C.AD_SWAP_GRACE_MS;
+    }
+
+    function logGuard(guard) {
+        const now = Date.now();
+        if (now - lastGuardLogAt < 4000) {
+            return;
+        }
+        lastGuardLogAt = now;
+        debugEvent('guard', { guard: guard, reason: lastStallReason });
     }
 
     function beginSoftRecover(reason) {
         recoverBusy = true;
         recoverStep = 1;
-        recoverStartedAt = Date.now();
+        recoverStartedAt = stallSince || Date.now();
+        lastStallReason = reason;
         log('directo parado (' + reason + '); se intenta un arreglo suave');
+        debugEvent('stall', { reason: reason, action: 'soft' });
         recoverPlayer('stall-soft');
         recoverBusy = false;
     }
 
     function playbackResumed(video) {
-        if (!video || video.paused || video.ended) {
-            return false;
-        }
-        if (Math.abs(video.currentTime - lastVideoTime) >= 0.05) {
-            return true;
-        }
-        return Date.now() - lastAdvanceAt < 2000;
+        const sample = sampleVideo(video);
+        return !!(sample && sampleProgressed(sample));
     }
 
     function continueRecover() {
         const video = findVideo();
-        if (playbackResumed(video)) {
-            recoveries += 1;
-            reportStatus();
-            log('el directo volvió a avanzar');
-            resetWatchdog();
+        bindVideo(video);
+        const sample = sampleVideo(video);
+        if (sample && sampleProgressed(sample)) {
+            noteProgress(sample);
             return;
         }
-        if (video && !video.paused && Date.now() - lastAdvanceAt < C.STALL_MS) {
-            return;
-        }
-        const waited = Date.now() - recoverStartedAt;
-        if (recoverStep >= 3) {
-            if (waited >= C.PLAYER_RELOAD_WAIT_MS) {
-                resetWatchdog();
-            }
-            return;
-        }
-        if (recoverStep === 1 && waited >= C.SOFT_RECOVER_WAIT_MS) {
+        const elapsed = Date.now() - (stallSince || recoverStartedAt || Date.now());
+        if (recoverStep < 2 && elapsed >= C.PLAYER_RELOAD_AT_MS) {
             recoverStep = 2;
             recoverStartedAt = Date.now();
             log('sigue parado; se recarga el reproductor');
+            debugEvent('action', { action: 'player-reload', reason: lastStallReason });
             recoverPlayer('stall-player');
             return;
         }
-        if (recoverStep === 2 && waited >= C.PLAYER_RELOAD_WAIT_MS) {
+        if (recoverStep < 3 && elapsed >= C.TAB_RELOAD_AT_MS) {
             recoverStep = 3;
             recoverStartedAt = Date.now();
             hardReloadPage();
@@ -1514,6 +1633,7 @@
             hadPlayed = false;
             userPaused = false;
             lastAdvanceAt = Date.now();
+            lastSample = null;
             resetWatchdog();
         }
         const login = currentChannel();
@@ -1522,8 +1642,18 @@
         if (video && !video.paused && !video.ended) {
             userPaused = false;
         }
-        if (video) {
-            markAdvance(video);
+        const sample = sampleVideo(video);
+        if (sample && !sample.paused && !sample.ended) {
+            hadPlayed = true;
+        }
+        const progressed = sampleProgressed(sample);
+        if (progressed) {
+            noteProgress(sample);
+        } else if (sample && !lastSample) {
+            lastSample = sample;
+        }
+        if (!progressed && hadPlayed && !userPaused && !stallSince) {
+            stallSince = Date.now();
         }
 
         if (enabled) {
@@ -1537,7 +1667,7 @@
             if (video) {
                 lastFreezeTime = video.currentTime;
             }
-            if (blockingAd && frozenTicks >= C.FREEZE_TICKS_RELOAD) {
+            if (blockingAd && frozenTicks >= C.FREEZE_TICKS_RELOAD && Date.now() - adSwapAt < C.GUARD_MAX_MS) {
                 recoverPlayer(frozenTicks >= C.FREEZE_TICKS_STALL ? 'backup-stall' : 'freeze');
                 frozenTicks = 0;
             }
@@ -1561,25 +1691,25 @@
             return;
         }
         if (adSwapInProgress()) {
+            logGuard('ad-swap');
             return;
         }
         if (!hadPlayed && Date.now() - pageOpenedAt < C.PAGE_SETTLE_MS && !hasOfflineScreen() && !hasPlayerError()) {
             return;
         }
-        const reason = stallReason(video);
+        const reason = stallReason(video, sample);
         if (!reason) {
             return;
         }
+        lastStallReason = reason;
         recoverBusy = true;
         channelIsLive(login).then(function (live) {
             recoverBusy = false;
-            if (!live || !autoReload || userPaused || recoverStep) {
-                if (!live) {
-                    log('el canal no está en directo; no se recarga');
-                    lastAdvanceAt = Date.now();
-                    waitingSince = 0;
-                    offlineSince = Date.now();
-                }
+            if (!autoReload || userPaused || recoverStep) {
+                return;
+            }
+            if (!live) {
+                logGuard('offline');
                 return;
             }
             if (playbackResumed(findVideo())) {
@@ -1588,6 +1718,7 @@
             beginSoftRecover(reason + (source ? '/' + source : ''));
         }).catch(function () {
             recoverBusy = false;
+            beginSoftRecover(reason + (source ? '/' + source : ''));
         });
     }
 
@@ -1606,13 +1737,27 @@
         }
     }
 
+    function watchVideoTree() {
+        if (!document.documentElement || typeof MutationObserver === 'undefined') {
+            return;
+        }
+        const observer = new MutationObserver(function () {
+            const video = findVideo();
+            if (video !== boundVideo) {
+                bindVideo(video);
+                checkPlayback('mutation');
+            }
+        });
+        observer.observe(document.documentElement, { childList: true, subtree: true });
+    }
+
     startWatchdogWorker();
+    watchVideoTree();
     setInterval(function () {
         checkPlayback('interval');
-    }, C.PLAYBACK_MONITOR_MS);
+    }, C.WATCHDOG_TICK_MS);
     restoreSavedPlayback();
 
     log('content-main inyectado (document_start), bloqueo ' + (enabled ? 'activo' : 'pausado'));
     reportStatus();
 })();
-

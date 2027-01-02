@@ -76,7 +76,7 @@ chrome.runtime.onConnect.addListener(function (port) {
         try {
             port.postMessage({ type: 'tsa-watchdog-ping' });
         } catch (e) {}
-    }, 4000);
+    }, 2000);
     port.onDisconnect.addListener(function () {
         clearInterval(timer);
         const idx = ports.indexOf(port);

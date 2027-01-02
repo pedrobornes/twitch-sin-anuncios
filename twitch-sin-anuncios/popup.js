@@ -17,6 +17,30 @@
     const liveStatus = document.getElementById('live-status');
     const reloadBtn = document.getElementById('reload-player');
     const feedback = document.getElementById('feedback');
+    const debugToggle = document.getElementById('debug-toggle');
+    const debugLog = document.getElementById('debug-log');
+    let debugOpen = false;
+
+    function formatDebug(entries) {
+        if (!entries || !entries.length) {
+            return 'Sin eventos todavía.';
+        }
+        return entries.slice(-40).map(function (entry) {
+            const when = entry && entry.t ? new Date(entry.t).toLocaleTimeString('es-ES') : '';
+            const bits = [when, entry.kind || '', entry.reason || '', entry.action || '', entry.guard || ''];
+            return bits.filter(Boolean).join(' · ');
+        }).join('\n');
+    }
+
+    function refreshDebug() {
+        if (!debugOpen) {
+            return;
+        }
+        chrome.storage.local.get({ debugLog: [] }, function (data) {
+            debugLog.hidden = false;
+            debugLog.textContent = formatDebug(data.debugLog);
+        });
+    }
 
     function statusLabel(enabled, stats) {
         if (!enabled) {
@@ -115,9 +139,17 @@
         });
     });
 
+    debugToggle.addEventListener('click', function () {
+        debugOpen = !debugOpen;
+        debugToggle.textContent = debugOpen ? 'Ocultar registro' : 'Ver registro';
+        debugLog.hidden = !debugOpen;
+        refreshDebug();
+    });
+
     chrome.storage.onChanged.addListener(function (changes, area) {
         if (area === 'local') {
             refresh();
+            refreshDebug();
         }
     });
 

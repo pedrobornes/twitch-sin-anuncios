@@ -94,6 +94,17 @@
             chrome.runtime.sendMessage({ type: 'tsa-reload-tab' }, function () {
                 void chrome.runtime.lastError;
             });
+            return;
+        }
+        if (event.data.type === 'debug' && event.data.entry) {
+            chrome.storage.local.get({ debugLog: [] }, function (data) {
+                const log = Array.isArray(data.debugLog) ? data.debugLog.slice() : [];
+                log.push(event.data.entry);
+                while (log.length > 200) {
+                    log.shift();
+                }
+                chrome.storage.local.set({ debugLog: log });
+            });
         }
     });
 

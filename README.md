@@ -13,7 +13,7 @@ La carpeta que se carga en Chrome es [`twitch-sin-anuncios/`](twitch-sin-anuncio
 3. Pulsa **Cargar descomprimida** y elige la carpeta `twitch-sin-anuncios` (la que tiene `manifest.json`).
 4. Entra en un canal en directo en [twitch.tv](https://www.twitch.tv).
 
-El icono de la extensión abre el panel: interruptores de bloqueo y de **Recargar si se para**, estado, cortes bloqueados, recuperaciones automáticas y **Recargar reproductor**. Si cambias el bloqueo de anuncios, recarga la pestaña de Twitch.
+El icono de la extensión abre el panel: interruptores de bloqueo y de **Recargar si se para**, estado, cortes bloqueados, recuperaciones automáticas, **Ver registro** y **Recargar reproductor**. Si cambias el bloqueo de anuncios, recarga la pestaña de Twitch.
 
 ## Si Twitch cambia los anuncios
 

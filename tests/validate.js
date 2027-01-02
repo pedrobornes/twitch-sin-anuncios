@@ -77,7 +77,7 @@ jsFiles.forEach(function (rel) {
 
 const configSource = fs.readFileSync(path.join(root, 'lib/config.js'), 'utf8');
 assert(configSource.includes('kimne78kx3ncx6brgo4mv6wki5h1ko'), 'config.js debe declarar CLIENT_ID');
-['STALL_MS', 'WAITING_MS', 'HARD_RELOAD_MAX', 'HARD_RELOAD_WINDOW_MS', 'WATCHDOG_TICK_MS'].forEach(function (key) {
+['STALL_MS', 'WAITING_MS', 'HARD_RELOAD_MAX', 'HARD_RELOAD_WINDOW_MS', 'WATCHDOG_TICK_MS', 'PLAYER_RELOAD_AT_MS', 'TAB_RELOAD_AT_MS'].forEach(function (key) {
     assert(configSource.includes(key), 'config.js debe declarar ' + key);
 });
 const popupHtml = fs.readFileSync(path.join(root, 'popup.html'), 'utf8');
@@ -85,6 +85,7 @@ assert(popupHtml.includes('autoreload-toggle'), 'el popup debe tener el interrup
 assert(popupHtml.includes('Recargar si se para'), 'el popup debe decir Recargar si se para');
 assert(popupHtml.includes('By Raiken'), 'el popup debe ir firmado By Raiken');
 assert(popupHtml.includes('recover-count'), 'el popup debe mostrar las recuperaciones');
+assert(popupHtml.includes('Ver registro'), 'el popup debe tener Ver registro');
 ['content-main.js', 'lib/playlist.js', 'content-bridge.js', 'popup.js', 'background.js'].forEach(function (rel) {
     const source = fs.readFileSync(path.join(root, rel), 'utf8');
     assert(source.indexOf('kimne78kx3ncx6brgo4mv6wki5h1ko') === -1, rel + ' no debe repetir CLIENT_ID');
