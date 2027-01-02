@@ -209,26 +209,30 @@
             const coldStart = !!opts.coldStart;
             const pinned = opts.pinned || null;
             const types = [];
-            if ((isPreroll || coldStart) && opts.sitePs4 !== false) {
+            if (opts.sitePs4 !== false) {
                 types.push(C.BACKUP_PREROLL_TYPE);
             }
+            types.push('popout');
+            types.push('mobile_web');
             if (opts.lowQualityFirst !== false) {
                 types.push(C.BACKUP_LOW_QUALITY_TYPE);
             }
             types.push.apply(types, BACKUP_PLAYER_TYPES);
-            if (opts.lowQualityFirst === false) {
+            if ((isPreroll || coldStart) && opts.lowQualityFirst === false) {
                 types.push(C.BACKUP_LOW_QUALITY_TYPE);
             }
-            if (opts.androidBackups !== false) {
+            if ((isPreroll || coldStart) && opts.androidBackups !== false) {
                 const autoplayAt = types.indexOf(C.BACKUP_LOW_QUALITY_TYPE);
                 const insertAt = autoplayAt >= 0 ? autoplayAt + 1 : types.length;
                 types.splice(insertAt, 0, C.BACKUP_ANDROID_TYPE);
             }
-            if (opts.pictureByPicture !== false) {
+            if ((isPreroll || coldStart) && opts.pictureByPicture !== false) {
                 types.push(C.BACKUP_PIP_TYPE);
                 if (opts.androidBackups !== false) {
                     types.push(C.BACKUP_PIP_ANDROID_TYPE);
                 }
+            } else if (!isPreroll && !coldStart && opts.pictureByPicture !== false && opts.androidBackups !== false) {
+                types.push(C.BACKUP_PIP_ANDROID_TYPE);
             }
             if (pinned) {
                 const idx = types.indexOf(pinned);
@@ -237,7 +241,31 @@
                     types.unshift(pinned);
                 }
             }
-            return types;
+            return types.filter(function (type, idx) {
+                return types.indexOf(type) === idx;
+            });
+        }
+
+        function getAdBreakRemainingSec(textStr) {
+            if (typeof textStr !== 'string') {
+                return 0;
+            }
+            let remain = 0;
+            const now = Date.now();
+            for (const line of textStr.split('\n')) {
+                if (line.indexOf(C.STITCHED_AD_CLASS) === -1 && line.indexOf('twitch-maf-ad') === -1) {
+                    continue;
+                }
+                const sm = line.match(/START-DATE="([^"]+)"/);
+                const dm = line.match(/DURATION=([0-9.]+)/);
+                const startMs = sm ? Date.parse(sm[1]) : NaN;
+                const dur = dm ? Number(dm[1]) : 0;
+                if (!Number.isFinite(startMs) || !dur) {
+                    continue;
+                }
+                remain = Math.max(remain, Math.ceil((startMs + dur * 1000 - now) / 1000));
+            }
+            return remain > 0 ? remain : 0;
         }
 
         function getStreamUrlForResolution(encodingsM3u8, resolutionInfo, sameCodecOnly) {
@@ -529,6 +557,7 @@
             parseBackupCandidate: parseBackupCandidate,
             buildPlaybackAccessTokenBody: buildPlaybackAccessTokenBody,
             buildBackupTypeOrder: buildBackupTypeOrder,
+            getAdBreakRemainingSec: getAdBreakRemainingSec,
             getStreamUrlForResolution: getStreamUrlForResolution,
             parseMasterPlaylist: parseMasterPlaylist,
             getBackupSequenceOffset: getBackupSequenceOffset,

@@ -126,7 +126,7 @@ test('parsea candidatos de copia con plataforma site-PS4 y autoplay', function (
     assert.strictEqual(playlist.PLAYBACK_ACCESS_TOKEN_HASH, playlist.config.PLAYBACK_ACCESS_TOKEN_HASH);
 });
 
-test('el orden de copias usa site-PS4 en preroll y autoplay primero en midroll', function () {
+test('el orden de copias prueba site-PS4, popout y mobile_web', function () {
     const preroll = playlist.buildBackupTypeOrder({ isPreroll: true, coldStart: true });
     assert.strictEqual(preroll[0], 'site-PS4');
     assert.ok(preroll.includes('autoplay'));
@@ -135,8 +135,11 @@ test('el orden de copias usa site-PS4 en preroll y autoplay primero en midroll',
     assert.ok(preroll.includes('picture-by-picture'));
     assert.ok(preroll.includes('thunderdome'));
     const midroll = playlist.buildBackupTypeOrder({ isPreroll: false, coldStart: false });
-    assert.strictEqual(midroll[0], 'autoplay');
-    assert.ok(!midroll.includes('site-PS4'));
+    assert.strictEqual(midroll[0], 'site-PS4');
+    assert.ok(midroll.includes('popout'));
+    assert.ok(midroll.includes('mobile_web'));
+    assert.ok(midroll.includes('autoplay'));
+    assert.ok(playlist.getAdBreakRemainingSec(AD_MEDIA) >= 0);
 });
 
 test('renumera la copia para alinearla con la emisión nativa', function () {
