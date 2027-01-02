@@ -49,6 +49,9 @@
     } catch (e) {}
     let blockingAd = false;
     let adSwapAt = 0;
+    let adRecoveryFails = 0;
+    let passThroughAd = false;
+    let savedMuteBeforeAd = null;
     let lastStatus = enabled ? 'active' : 'paused';
 
     const NativeWorker = window.Worker;
@@ -327,8 +330,35 @@
                 SignedOutBackupFailures: 0,
                 BackupSearch: null,
                 ModifiedM3U8: null,
-                CountedThisBreak: false
+                CountedThisBreak: false,
+                PassThroughThisBreak: false,
+                RecoveryFails: 0
             };
+        }
+
+        function logDecision(text) {
+            console.log('[Twitch Sin Anuncios] ' + text);
+            postMessage({ key: 'TSA_Debug', value: { kind: 'ad', action: text } });
+        }
+
+        function endAdBreak(streamInfo, reason) {
+            streamInfo.IsShowingAd = false;
+            streamInfo.ActiveBackupPlayerType = null;
+            streamInfo.BackupSequenceOffset = 0;
+            streamInfo.CleanPlaylistCount = 0;
+            streamInfo.CountedThisBreak = false;
+            streamInfo.PassThroughThisBreak = false;
+            streamInfo.RecoveryFails = 0;
+            streamInfo.LastServedBackupM3U8 = null;
+            logDecision('corte terminado (' + reason + ') en ' + streamInfo.ChannelName);
+            postMessage({ key: 'TSA_AdState', value: { blocking: false, ended: true } });
+        }
+
+        function passThroughPlaylist(streamInfo, textStr, reason) {
+            streamInfo.PassThroughThisBreak = true;
+            logDecision('pass-through (' + reason + ') en ' + streamInfo.ChannelName);
+            postMessage({ key: 'TSA_AdState', value: { blocking: true, passThrough: true } });
+            return textStr;
         }
 
         function gqlRequest(body, signedOut) {
@@ -494,8 +524,13 @@
                 }
             }
             let lastResort = null;
+            const deadline = Date.now() + C.BACKUP_SEARCH_MS;
             const tryKind = async function () {
                 for (let i = 0; i < types.length; i++) {
+                    if (Date.now() >= deadline) {
+                        logDecision('se acaba el tiempo de búsqueda de copia');
+                        break;
+                    }
                     const type = types[i];
                     const failedAt = streamInfo.FailedBackupPlayerTypes.get(type);
                     if (failedAt && (Date.now() - failedAt) < C.FAILED_BACKUP_COOLDOWN_MS) {
@@ -504,14 +539,17 @@
                     try {
                         const result = await fetchBackupPlaylist(streamInfo, type, resolution, realFetch);
                         if (!result) {
+                            logDecision('copia ' + type + ': sin lista');
                             continue;
                         }
-                        if (!result.hasAds) {
+                        logDecision('copia ' + type + (result.hasAds ? ': con anuncio' : ': limpia'));
+                        if (!result.hasAds && P.playlistIsPlayable(result.text)) {
                             return result;
                         }
                         lastResort = result;
                     } catch (err) {
                         streamInfo.FailedBackupPlayerTypes.set(type, Date.now());
+                        logDecision('copia ' + type + ': ' + err.message);
                     }
                 }
                 return null;
@@ -614,22 +652,20 @@
                 }
                 textStr = textStr.replace(/^#EXT-X-START:[^\n]*\n?/gm, '');
             }
+            if (streamInfo.IsShowingAd && streamInfo.AdBreakStartedAt && (Date.now() - streamInfo.AdBreakStartedAt) >= C.AD_BREAK_MAX_MS) {
+                endAdBreak(streamInfo, 'tiempo máximo');
+                return textStr;
+            }
             if (!haveAds) {
                 if (streamInfo.IsShowingAd) {
                     streamInfo.CleanPlaylistCount++;
                     if (streamInfo.CleanPlaylistCount >= C.CLEAN_PLAYLISTS_TO_END_BREAK) {
-                        streamInfo.IsShowingAd = false;
-                        streamInfo.ActiveBackupPlayerType = null;
-                        streamInfo.BackupSequenceOffset = 0;
-                        streamInfo.CleanPlaylistCount = 0;
-                        streamInfo.CountedThisBreak = false;
                         if (streamInfo.LastServedBackupM3U8) {
                             const alignment = P.getBackupSequenceOffset(streamInfo.LastServedBackupM3U8, textStr, true);
                             streamInfo.ReturnSequenceOffset += alignment.offset;
-                            streamInfo.LastServedBackupM3U8 = null;
                             textStr = P.shiftMediaSequence(textStr, alignment.offset);
                         }
-                        postMessage({ key: 'TSA_AdState', value: { blocking: false, ended: true } });
+                        endAdBreak(streamInfo, 'sin marcas');
                         postMessage({ key: 'TSA_ReloadPlayer', value: { kind: 'post-ad' } });
                     }
                 } else {
@@ -644,14 +680,23 @@
                 streamInfo.IsShowingAd = true;
                 streamInfo.AdBreakStartedAt = Date.now();
                 streamInfo.CountedThisBreak = false;
-                console.log('[Twitch Sin Anuncios] anuncio detectado (' + (streamInfo.IsMidroll ? 'midroll' : 'preroll') + ') en ' + streamInfo.ChannelName + ': ' + P.getMatchedAdSignifiers(textStr).join(', '));
+                streamInfo.PassThroughThisBreak = false;
+                streamInfo.RecoveryFails = 0;
+                logDecision('anuncio detectado (' + (streamInfo.IsMidroll ? 'midroll' : 'preroll') + ') en ' + streamInfo.ChannelName + ': ' + P.getMatchedAdSignifiers(textStr).join(', '));
                 postMessage({ key: 'TSA_AdState', value: { blocking: true, started: true } });
+            }
+
+            if (streamInfo.PassThroughThisBreak) {
+                return passThroughPlaylist(streamInfo, textStr, 'recuperaciones fallidas');
             }
 
             const resolution = streamInfo.Urls[url];
             if (!resolution) {
                 const stripped = P.stripAdSegments(textStr, adSegmentCache);
-                return stripped.text;
+                if (P.playlistIsPlayable(stripped.text)) {
+                    return stripped.text;
+                }
+                return passThroughPlaylist(streamInfo, textStr, 'lista recortada vacía');
             }
 
             const family = P.videoCodecFamily(resolution.Codecs);
@@ -663,31 +708,30 @@
             try {
                 backupText = await findCleanBackup(streamInfo, resolution, realFetch, streamInfo.LastNativeM3U8 || textStr);
             } catch (err) {
-                console.log('[Twitch Sin Anuncios] búsqueda de copia falló: ' + err.message);
+                logDecision('búsqueda de copia falló: ' + err.message);
             }
-            if (backupText && !P.backupPlaylistHasAds(backupText)) {
+            if (backupText && !P.backupPlaylistHasAds(backupText) && P.playlistIsPlayable(backupText)) {
                 streamInfo.LastServedBackupM3U8 = backupText;
                 if (!streamInfo.CountedThisBreak) {
                     streamInfo.CountedThisBreak = true;
                     postMessage({ key: 'TSA_AdBlocked', value: { channel: streamInfo.ChannelName } });
                 }
                 postMessage({ key: 'TSA_AdState', value: { blocking: true } });
+                logDecision('usando copia limpia en ' + streamInfo.ChannelName);
                 return backupText;
             }
 
             const stripped = P.stripAdSegments(textStr, adSegmentCache);
-            if (stripped.stripped > 0) {
+            if (stripped.stripped > 0 && P.playlistIsPlayable(stripped.text)) {
                 if (!streamInfo.CountedThisBreak) {
                     streamInfo.CountedThisBreak = true;
                     postMessage({ key: 'TSA_AdBlocked', value: { channel: streamInfo.ChannelName, fallback: 'strip' } });
                 }
                 postMessage({ key: 'TSA_AdState', value: { blocking: true, stalled: !backupText } });
-                if (!backupText) {
-                    postMessage({ key: 'TSA_ReloadPlayer', value: { kind: 'backup-stall' } });
-                }
+                logDecision('recorte de anuncios con ' + P.playlistSegmentCount(stripped.text) + ' segmentos');
                 return stripped.text;
             }
-            return backupText || textStr;
+            return passThroughPlaylist(streamInfo, textStr, 'sin copia usable');
         }
 
         function cloneResponse(body, response, url) {
@@ -751,6 +795,11 @@
             const data = e.data || {};
             if (data.key === 'TSA_SetEnabled') {
                 enabled = !!data.value;
+            } else if (data.key === 'TSA_PassThrough') {
+                const keys = Object.keys(streamInfos);
+                for (let i = 0; i < keys.length; i++) {
+                    streamInfos[keys[i]].PassThroughThisBreak = true;
+                }
             } else if (data.key === 'TSA_UpdateGql') {
                 const v = data.value || {};
                 if (v.clientId) gql.clientId = v.clientId;
@@ -830,6 +879,10 @@
                 }
                 if (!blockingAd) {
                     adSwapAt = 0;
+                    adRecoveryFails = 0;
+                    setPassThroughAd(false);
+                } else if (value.passThrough) {
+                    setPassThroughAd(true);
                 }
                 reportStatus({ stalled: !!value.stalled });
                 if (value.stalled) {
@@ -841,6 +894,9 @@
                 reportStatus({ lastBlocked: data.value || {} });
             } else if (data.key === 'TSA_ReloadPlayer') {
                 recoverPlayer((data.value && data.value.kind) || 'reload');
+            } else if (data.key === 'TSA_Debug') {
+                const value = data.value || {};
+                debugEvent(value.kind || 'ad', { action: value.action || '' });
             }
         });
         hookedWorkers.push(worker);
@@ -1143,6 +1199,39 @@
             }
         }
         return best || document.querySelector('video');
+    }
+
+    function setPassThroughAd(on) {
+        passThroughAd = !!on;
+        const video = findVideo();
+        const root = playerRoot();
+        let badge = document.getElementById('tsa-ad-badge');
+        if (passThroughAd) {
+            if (video) {
+                if (savedMuteBeforeAd === null) {
+                    savedMuteBeforeAd = !!video.muted;
+                }
+                try { video.muted = true; } catch (e) {}
+            }
+            if (!badge && root) {
+                badge = document.createElement('div');
+                badge.id = 'tsa-ad-badge';
+                badge.textContent = 'Anuncio';
+                badge.style.cssText = 'position:absolute;left:12px;top:12px;z-index:20;background:rgba(0,0,0,.7);color:#fff;padding:4px 8px;border-radius:4px;font:12px sans-serif;pointer-events:none';
+                if (getComputedStyle(root).position === 'static') {
+                    root.style.position = 'relative';
+                }
+                root.appendChild(badge);
+            }
+            return;
+        }
+        if (badge && badge.parentNode) {
+            badge.parentNode.removeChild(badge);
+        }
+        if (video && savedMuteBeforeAd !== null) {
+            try { video.muted = savedMuteBeforeAd; } catch (e) {}
+        }
+        savedMuteBeforeAd = null;
     }
 
     function playerText() {
@@ -1593,6 +1682,14 @@
         lastStallReason = reason;
         log('directo parado (' + reason + '); se intenta un arreglo suave');
         debugEvent('stall', { reason: reason, action: 'soft' });
+        if (blockingAd) {
+            adRecoveryFails += 1;
+            if (adRecoveryFails >= C.AD_RECOVERY_FAIL_LIMIT) {
+                postToWorkers({ key: 'TSA_PassThrough', value: { channel: currentChannel() } });
+                setPassThroughAd(true);
+                debugEvent('ad', { action: 'pass-through tras recuperaciones fallidas' });
+            }
+        }
         recoverPlayer('stall-soft');
         recoverBusy = false;
     }
@@ -1634,6 +1731,10 @@
             userPaused = false;
             lastAdvanceAt = Date.now();
             lastSample = null;
+            blockingAd = false;
+            adSwapAt = 0;
+            adRecoveryFails = 0;
+            setPassThroughAd(false);
             resetWatchdog();
         }
         const login = currentChannel();
