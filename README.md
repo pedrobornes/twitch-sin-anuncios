@@ -2,7 +2,7 @@
 
 Extensión de Chrome (Manifest V3) que bloquea los anuncios que Twitch inserta en el directo.
 
-Cuando la lista HLS trae un corte de anuncios, el reproductor recibe otra copia de la misma emisión sin esos cortes. Si no hay una copia usable, se deja pasar la lista original para que el directo no se corte. Si el reproductor se queda pillado, la extensión intenta recuperarlo sola.
+Cuando la lista HLS trae un corte de anuncios, el reproductor recibe otra copia de la misma emisión sin esos cortes. Las copias se piden a la vez y se usa la primera limpia. Si no hay ninguna usable, se deja pasar la lista original para que el directo no se corte. Si el reproductor se queda pillado, la extensión intenta recuperarlo sola.
 
 La carpeta que se carga en Chrome es [`twitch-sin-anuncios/`](twitch-sin-anuncios/).
 

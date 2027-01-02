@@ -356,8 +356,10 @@
 
         function passThroughPlaylist(streamInfo, textStr, reason) {
             streamInfo.PassThroughThisBreak = true;
+            streamInfo.LastPassThroughAt = Date.now();
+            const remain = P.getAdBreakRemainingSec(textStr);
             logDecision('pass-through (' + reason + ') en ' + streamInfo.ChannelName);
-            postMessage({ key: 'TSA_AdState', value: { blocking: true, passThrough: true } });
+            postMessage({ key: 'TSA_AdState', value: { blocking: true, passThrough: true, remain: remain } });
             return textStr;
         }
 
@@ -444,7 +446,8 @@
                 encodings = null;
                 delete streamInfo.BackupEncodings[candidate];
             }
-            if (!encodings) {
+            if (!encodings || streamInfo.FreshBackupTokens) {
+                encodings = null;
                 const tokenResponse = await gqlRequest(P.buildPlaybackAccessTokenBody(streamInfo.ChannelName, candidate), signedOut);
                 if (tokenResponse.status !== 200) {
                     streamInfo.FailedBackupPlayerTypes.set(candidate, Date.now());
@@ -521,35 +524,44 @@
                 if (idx > 0) {
                     types.splice(idx, 1);
                     types.unshift(streamInfo.ActiveBackupPlayerType);
+                } else if (idx === -1) {
+                    types.unshift(streamInfo.ActiveBackupPlayerType);
                 }
             }
-            let lastResort = null;
             const deadline = Date.now() + C.BACKUP_SEARCH_MS;
             const tryKind = async function () {
-                for (let i = 0; i < types.length; i++) {
-                    if (Date.now() >= deadline) {
-                        logDecision('se acaba el tiempo de búsqueda de copia');
-                        break;
-                    }
-                    const type = types[i];
+                const pending = types.map(async function (type) {
                     const failedAt = streamInfo.FailedBackupPlayerTypes.get(type);
                     if (failedAt && (Date.now() - failedAt) < C.FAILED_BACKUP_COOLDOWN_MS) {
-                        continue;
+                        logDecision('copia ' + type + ': en espera');
+                        return null;
                     }
                     try {
                         const result = await fetchBackupPlaylist(streamInfo, type, resolution, realFetch);
                         if (!result) {
                             logDecision('copia ' + type + ': sin lista');
-                            continue;
+                            return null;
                         }
-                        logDecision('copia ' + type + (result.hasAds ? ': con anuncio' : ': limpia'));
-                        if (!result.hasAds && P.playlistIsPlayable(result.text)) {
-                            return result;
+                        if (!P.playlistIsPlayable(result.text)) {
+                            logDecision('copia ' + type + ': lista corta');
+                            return null;
                         }
-                        lastResort = result;
+                        logDecision('copia ' + type + (result.hasAds ? ': con anuncio' : ': limpia') + (useSignedOut(streamInfo) ? ' (sin sesión)' : ' (con sesión)'));
+                        return result;
                     } catch (err) {
                         streamInfo.FailedBackupPlayerTypes.set(type, Date.now());
                         logDecision('copia ' + type + ': ' + err.message);
+                        return null;
+                    }
+                });
+                const results = await Promise.all(pending);
+                if (Date.now() > deadline) {
+                    logDecision('búsqueda de copia fuera de tiempo');
+                }
+                for (let i = 0; i < types.length; i++) {
+                    const result = results[i];
+                    if (result && !result.hasAds) {
+                        return result;
                     }
                 }
                 return null;
@@ -568,19 +580,21 @@
                     streamInfo.ParkedBackupEncodings = current;
                 }
             }
+            streamInfo.FreshBackupTokens = false;
             if (clean) {
                 if (streamInfo.ActiveBackupPlayerType !== clean.type) {
                     const alignment = P.getBackupSequenceOffset(nativeM3u8, clean.text, false);
                     streamInfo.BackupSequenceOffset = alignment.offset;
-                    console.log('[Twitch Sin Anuncios] copia limpia: ' + clean.type + (useSignedOut(streamInfo) ? ' (sin sesión)' : ' (con sesión)'));
+                    logDecision('copia limpia: ' + clean.type + (useSignedOut(streamInfo) ? ' (sin sesión)' : ' (con sesión)'));
                 }
                 streamInfo.ActiveBackupPlayerType = clean.type;
+                streamInfo.PassThroughThisBreak = false;
                 if (clean.type !== C.BACKUP_LOW_QUALITY_TYPE && clean.type.indexOf(C.BACKUP_PIP_TYPE) !== 0) {
                     streamInfo.PinnedBackupPlayerType = clean.type;
                 }
                 return P.shiftMediaSequence(clean.text, streamInfo.BackupSequenceOffset);
             }
-            return lastResort ? lastResort.text : null;
+            return null;
         }
 
         function registerMaster(url, encodingsM3u8, channelName, usherParams) {
@@ -682,12 +696,15 @@
                 streamInfo.CountedThisBreak = false;
                 streamInfo.PassThroughThisBreak = false;
                 streamInfo.RecoveryFails = 0;
+                streamInfo.FreshBackupTokens = true;
+                streamInfo.BackupEncodings = Object.create(null);
+                streamInfo.LastPassThroughAt = 0;
                 logDecision('anuncio detectado (' + (streamInfo.IsMidroll ? 'midroll' : 'preroll') + ') en ' + streamInfo.ChannelName + ': ' + P.getMatchedAdSignifiers(textStr).join(', '));
                 postMessage({ key: 'TSA_AdState', value: { blocking: true, started: true } });
             }
 
-            if (streamInfo.PassThroughThisBreak) {
-                return passThroughPlaylist(streamInfo, textStr, 'recuperaciones fallidas');
+            if (streamInfo.PassThroughThisBreak && streamInfo.LastPassThroughAt && (Date.now() - streamInfo.LastPassThroughAt) < C.BACKUP_RETRY_MS) {
+                return passThroughPlaylist(streamInfo, textStr, 'reintento pendiente');
             }
 
             const resolution = streamInfo.Urls[url];
@@ -882,7 +899,9 @@
                     adRecoveryFails = 0;
                     setPassThroughAd(false);
                 } else if (value.passThrough) {
-                    setPassThroughAd(true);
+                    setPassThroughAd(true, value.remain);
+                } else if (blockingAd) {
+                    setPassThroughAd(false);
                 }
                 reportStatus({ stalled: !!value.stalled });
                 if (value.stalled) {
@@ -1201,7 +1220,7 @@
         return best || document.querySelector('video');
     }
 
-    function setPassThroughAd(on) {
+    function setPassThroughAd(on, remain) {
         passThroughAd = !!on;
         const video = findVideo();
         const root = playerRoot();
@@ -1213,15 +1232,17 @@
                 }
                 try { video.muted = true; } catch (e) {}
             }
-            if (!badge && root) {
-                badge = document.createElement('div');
-                badge.id = 'tsa-ad-badge';
-                badge.textContent = 'Anuncio';
-                badge.style.cssText = 'position:absolute;left:12px;top:12px;z-index:20;background:rgba(0,0,0,.7);color:#fff;padding:4px 8px;border-radius:4px;font:12px sans-serif;pointer-events:none';
-                if (getComputedStyle(root).position === 'static') {
-                    root.style.position = 'relative';
+            if (root) {
+                if (!badge) {
+                    badge = document.createElement('div');
+                    badge.id = 'tsa-ad-badge';
+                    badge.style.cssText = 'position:absolute;left:12px;top:12px;z-index:20;background:rgba(0,0,0,.7);color:#fff;padding:4px 8px;border-radius:4px;font:12px sans-serif;pointer-events:none';
+                    if (getComputedStyle(root).position === 'static') {
+                        root.style.position = 'relative';
+                    }
+                    root.appendChild(badge);
                 }
-                root.appendChild(badge);
+                badge.textContent = remain > 0 ? ('Anuncio, volviendo en ' + remain + 's') : 'Anuncio';
             }
             return;
         }
