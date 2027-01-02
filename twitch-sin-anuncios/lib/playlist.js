@@ -441,6 +441,15 @@
             return { text: kept.join('\n'), stripped: stripped };
         }
 
+        function playlistSegmentCount(textStr) {
+            return (String(textStr || '').match(/#EXTINF/g) || []).length;
+        }
+
+        function playlistIsPlayable(textStr, minSegments) {
+            const min = typeof minSegments === 'number' ? minSegments : (C.MIN_PLAYLIST_SEGMENTS || 2);
+            return playlistSegmentCount(textStr) >= min;
+        }
+
         function isMediaPlaylist(textStr) {
             return typeof textStr === 'string' && textStr.includes('#EXTINF');
         }
@@ -525,6 +534,8 @@
             getBackupSequenceOffset: getBackupSequenceOffset,
             shiftMediaSequence: shiftMediaSequence,
             stripAdSegments: stripAdSegments,
+            playlistSegmentCount: playlistSegmentCount,
+            playlistIsPlayable: playlistIsPlayable,
             isMediaPlaylist: isMediaPlaylist,
             isMasterPlaylist: isMasterPlaylist,
             isReplayPlaylist: isReplayPlaylist,

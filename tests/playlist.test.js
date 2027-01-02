@@ -77,7 +77,7 @@ test('detecta los marcadores SSAI vigentes en diciembre de 2026', function () {
     assert.deepStrictEqual(playlist.getMatchedAdSignifiers(AD_MEDIA), ['stitched-ad', 'twitch-stitched']);
     assert.strictEqual(playlist.hasAdTags('#EXT-X-CUE-OUT:30'), true);
     assert.strictEqual(playlist.hasAdTags('#EXT-X-DATERANGE:CLASS="twitch-maf-ad"'), true);
-    assert.strictEqual(playlist.hasAdTags('#EXT-X-DATERANGE:CLASS="twitch-trigger"'), true);
+    assert.strictEqual(playlist.hasAdTags('#EXT-X-DATERANGE:CLASS="twitch-trigger"'), false);
     assert.strictEqual(playlist.hasAdTags('#EXT-X-DATERANGE:CLASS="twitch-session"'), false);
 });
 
@@ -133,6 +133,7 @@ test('el orden de copias usa site-PS4 en preroll y autoplay primero en midroll',
     assert.ok(preroll.includes('embed'));
     assert.ok(preroll.includes('popout'));
     assert.ok(preroll.includes('picture-by-picture'));
+    assert.ok(preroll.includes('thunderdome'));
     const midroll = playlist.buildBackupTypeOrder({ isPreroll: false, coldStart: false });
     assert.strictEqual(midroll[0], 'autoplay');
     assert.ok(!midroll.includes('site-PS4'));

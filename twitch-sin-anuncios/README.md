@@ -2,7 +2,7 @@
 
 Extensión de Chrome que bloquea los anuncios insertados en los directos de Twitch.
 
-Si la lista del reproductor trae un corte de anuncios, se pide la misma emisión con otro tipo de reproductor y se usa esa lista. Si la copia se queda pillada, o si el directo se para, se intenta recuperar el reproductor.
+Si la lista del reproductor trae un corte de anuncios, se pide la misma emisión con otro tipo de reproductor y se usa esa lista. Si no hay una copia usable, se deja pasar el directo para que no se corte. Si el reproductor se queda pillado, se intenta recuperar.
 
 ## Cargar en Chrome
 

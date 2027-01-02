@@ -13,14 +13,14 @@
             'stitched-ad',
             'EXT-X-CUE-OUT',
             'twitch-stitched',
-            'EXT-X-DATERANGE:CLASS="twitch-maf-ad"',
-            'EXT-X-DATERANGE:CLASS="twitch-trigger"'
+            'EXT-X-DATERANGE:CLASS="twitch-maf-ad"'
         ],
         KNOWN_NON_AD_SIGNIFIERS: [
             'twitch-session',
             'twitch-stream-source',
             'twitch-ad-quartile',
-            'twitch-assignment'
+            'twitch-assignment',
+            'twitch-trigger'
         ],
         AD_SEGMENT_URL_PATTERNS: ['/adsquared/', '/_404/', '/processing'],
         STITCHED_AD_CLASS: 'CLASS="twitch-stitched-ad"',
@@ -29,8 +29,8 @@
         LIVE_SEGMENT_TITLE: ',live',
         MIDROLL_MARKERS: ['"MIDROLL"', '"midroll"'],
 
-        // site-PS4 suele saltarse el preroll; autoplay va en 360p y también suele venir limpio.
-        BACKUP_PLAYER_TYPES: ['site', 'popout', 'mobile_web', 'embed'],
+        // Hoy todos estos tipos responden; el orden prueba primero los que suelen venir sin corte.
+        BACKUP_PLAYER_TYPES: ['site', 'embed', 'popout', 'thunderdome', 'mobile_web'],
         BACKUP_PREROLL_TYPE: 'site-PS4',
         BACKUP_LOW_QUALITY_TYPE: 'autoplay',
         BACKUP_ANDROID_TYPE: 'site-android',
@@ -42,7 +42,11 @@
 
         MAIN_END_TRAILING_LIVE: 4,
         BACKUP_END_TRAILING_LIVE: 2,
-        CLEAN_PLAYLISTS_TO_END_BREAK: 3,
+        CLEAN_PLAYLISTS_TO_END_BREAK: 1,
+        BACKUP_SEARCH_MS: 2500,
+        AD_BREAK_MAX_MS: 120000,
+        AD_RECOVERY_FAIL_LIMIT: 2,
+        MIN_PLAYLIST_SEGMENTS: 2,
 
         GQL_TIMEOUT_MS: 8000,
         BACKUP_SESSION_REFRESH_MS: 60000,
